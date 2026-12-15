@@ -71,26 +71,38 @@ jobs:
           grep -Eq 'compileSdkVersion[[:space:]]*=[[:space:]]*36([[:space:]]|$)' android/variables.gradle
           test -s android/app/src/main/assets/public/index.html
 
-      - name: Build debug APK with network retry
+      - name: Build debug APK (simple)
         working-directory: ${{ env.PROJECT_DIR }}/android
         run: |
+          set -o pipefail
           chmod +x gradlew
-          LOG_DIR="$RUNNER_TEMP/space-runner-logs"
-          mkdir -p "$LOG_DIR"
-          java -version 2>&1 | tee "$LOG_DIR/java-version.txt"
-          cat gradle/wrapper/gradle-wrapper.properties | tee "$LOG_DIR/gradle-wrapper.txt"
-          cp variables.gradle "$LOG_DIR/variables.gradle"
-          cp build.gradle "$LOG_DIR/build.gradle"
-          result=1
-          for attempt in 1 2 3; do
-            echo "Gradle build attempt $attempt/3"
-            log="$LOG_DIR/gradle-attempt-$attempt.log"
-            if ./gradlew assembleDebug --no-daemon --console=plain 2>&1 | tee "$log"; then
-              result=0
-              break
-            fi
-            # Retry only when output indicates a likely temporary network failure.
-            if [ "$attempt" -lt 3 ] && grep -Eiq 'timed out|connection reset|connection refused|temporary failure|UnknownHostException|status code (429|500|502|503|504)|HTTP[^0-9]*(429|500|502|503|504)' "$log"; then
-              echo "Temporary network error; retrying."
-              sleep "$((attempt * 15))"
-            else
+          mkdir -p "$RUNNER_TEMP/space-runner-logs"
+          ./gradlew assembleDebug --no-daemon --console=plain 2>&1 | tee "$RUNNER_TEMP/space-runner-logs/gradle.log"
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/SpaceRunner-v1.0.apk"
+          test -s "$GITHUB_WORKSPACE/SpaceRunner-v1.0.apk"
+
+      - name: Show Gradle error summary
+        if: failure()
+        run: |
+          LOG="$RUNNER_TEMP/space-runner-logs/gradle.log"
+          test -f "$LOG" || exit 0
+          echo '## Gradle error details' >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          tail -n 120 "$LOG" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Gradle diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: Gradle-diagnostics
+          path: ${{ runner.temp }}/space-runner-logs/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: SpaceRunner-v1.0
+          path: SpaceRunner-v1.0.apk
+          if-no-files-found: error
+          retention-days: 30
