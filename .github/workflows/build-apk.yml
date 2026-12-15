@@ -1,4 +1,3 @@
-
 name: Build Space Runner APK
 
 on:
@@ -13,82 +12,72 @@ jobs:
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
-
-      - name: Prepare source
-        shell: bash
-        run: |
-          if [ -f SPACE-RUNNER-v1.0-build-ready.zip ]; then
-            mkdir -p "$RUNNER_TEMP/space-runner"
-            unzip -q SPACE-RUNNER-v1.0-build-ready.zip -d "$RUNNER_TEMP/space-runner"
-            PROJECT_DIR="$RUNNER_TEMP/space-runner"
-          elif [ -f package.json ]; then
-            PROJECT_DIR="$GITHUB_WORKSPACE"
-          else
-            echo 'Missing SPACE-RUNNER-v1.0-build-ready.zip or package.json' >&2
-            exit 1
-          fi
-          test -f "$PROJECT_DIR/package.json"
-          test -f "$PROJECT_DIR/capacitor.config.json"
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
           package-manager-cache: false
-
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
 
-      - name: Install Android SDK 37
-        shell: bash
+      - name: Extract source and pin compatible Capacitor
         run: |
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          PROJECT_DIR="$RUNNER_TEMP/space-runner"
+          mkdir -p "$PROJECT_DIR"
+          unzip -q SPACE-RUNNER-v1.0-build-ready.zip -d "$PROJECT_DIR"
+          cd "$PROJECT_DIR"
+          test -f package.json
+          test -f capacitor.config.json
+          npm pkg set 'dependencies.@capacitor/core=8.3.9' 'dependencies.@capacitor/android=8.3.9' 'devDependencies.@capacitor/cli=8.3.9'
+          rm -f package-lock.json
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Ensure Android SDK 36 is available
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then
             SDKMANAGER="$(command -v sdkmanager)"
           fi
-          (set +o pipefail; yes | "$SDKMANAGER" --licenses)
-          "$SDKMANAGER" 'platforms;android-37' 'platform-tools'
-
-      - name: Install dependencies
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci --no-audit --no-fund
-          else
-            npm install --no-audit --no-fund
+          if [ ! -f "$SDK_ROOT/platforms/android-36/android.jar" ] || [ ! -x "$SDK_ROOT/build-tools/36.0.0/aapt2" ]; then
+            (set +o pipefail; yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses)
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=0 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools'
           fi
+          test -f "$SDK_ROOT/platforms/android-36/android.jar"
+          test -x "$SDK_ROOT/build-tools/36.0.0/aapt2"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
-      - name: Test and build web game
+      - name: Install dependencies and build web game
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
+          npm install --no-audit --no-fund
           npm test
           npm run build
           test -s dist/index.html
 
-      - name: Create and sync Android project
+      - name: Create Android project
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          if [ ! -d android ]; then
-            npx --no-install cap add android
-          fi
+          npx --no-install cap add android
           npx --no-install cap sync android
+          cat android/variables.gradle
+          grep -Eq 'compileSdkVersion[[:space:]]*=[[:space:]]*36([[:space:]]|$)' android/variables.gradle
           test -s android/app/src/main/assets/public/index.html
 
-      - name: Build Android APK
+      - name: Build debug APK
         working-directory: ${{ env.PROJECT_DIR }}/android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --stacktrace
-
-      - name: Prepare APK
-        run: |
-          cp "$PROJECT_DIR/android/app/build/outputs/apk/debug/app-debug.apk" "$GITHUB_WORKSPACE/SpaceRunner-v1.0.apk"
-          test -s SpaceRunner-v1.0.apk
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/SpaceRunner-v1.0.apk"
+          test -s "$GITHUB_WORKSPACE/SpaceRunner-v1.0.apk"
 
       - uses: actions/upload-artifact@v7
         with:
